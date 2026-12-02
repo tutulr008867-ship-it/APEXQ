@@ -1,0 +1,15 @@
+<resources>
+    <string name="app_name">ApexQuant</string>
+    <string name="terminal_subtitle">AUTONOMOUS MULTI-AGENT QUANT WORKSTATION</string>
+    <string name="ai_firebase_notice">AI features require Firebase — showing clearly labeled sample agent outputs. Enable Firebase to connect Gemini via Firebase AI Logic.</string>
+    <string name="nav_desk">Desk</string>
+    <string name="nav_scanner">Scanner</string>
+    <string name="nav_agents">Agents</string>
+    <string name="nav_intel">Intel</string>
+    <string name="nav_quant">Quant Lab</string>
+    <string name="nav_terminal">Terminal</string>
+    <string name="auth_title">Operator Authentication</string>
+    <string name="auth_subtitle">Authenticate to unlock your encrypted local trading desk, risk guardrails, and live WebSocket order router.</string>
+    <string name="emergency_lock_active">EMERGENCY TRADING LOCK ACTIVE — ALL ORDERS BLOCKED</string>
+    <string name="live_trading_locked">Live broker execution disabled by default. Explicit two-step authorization required.</string>
+</resources>

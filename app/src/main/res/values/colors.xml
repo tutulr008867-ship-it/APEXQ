@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="obsidian_bg">#FF080A0F</color>
+    <color name="charcoal_surface">#FF11151D</color>
+    <color name="bull_emerald">#FF00E676</color>
+    <color name="bear_crimson">#FFFF3B5C</color>
+    <color name="gold_accent">#FFF5A623</color>
+    <color name="black">#FF000000</color>
+    <color name="white">#FFFFFFFF</color>
+</resources>

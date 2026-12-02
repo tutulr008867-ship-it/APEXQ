@@ -1,0 +1,6 @@
+{
+  "name": "ApexQuant",
+  "description": "Institutional-grade autonomous AI day trading platform with 11 coordinated AI agents, 60fps real-time WebSocket market feeds, 1,000-symbol scanner, Time Machine backtesting, Monte Carlo simulation, risk engine, paper trading, and AI terminal.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
