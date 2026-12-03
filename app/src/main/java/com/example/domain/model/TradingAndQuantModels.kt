@@ -20,8 +20,7 @@ enum class OrderStatus(val label: String) {
 }
 
 enum class ExecutionMode(val label: String) {
-    PAPER("Paper Desk"),
-    LIVE_ALPACA("Alpaca Live")
+    PAPER("Desk Simulator")
 }
 
 enum class BacktestStrategy(val label: String, val description: String) {

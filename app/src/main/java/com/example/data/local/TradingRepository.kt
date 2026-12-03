@@ -3,7 +3,6 @@ package com.example.data.local
 import android.content.Context
 import com.example.data.ai.AiRepository
 import com.example.data.ai.PlaceholderAiRepository
-import com.example.data.network.BrokerOrderResponse
 import com.example.data.network.CandleFetchResult
 import com.example.data.network.MarketRestDataSource
 import com.example.data.network.MarketUniverseSeed
@@ -23,7 +22,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.withContext
-import java.security.MessageDigest
 import kotlin.math.abs
 
 class TradingRepository(
@@ -66,34 +64,24 @@ class TradingRepository(
         db.traderAccountDao().getAccount()
     }
 
-    suspend fun registerOrAuthenticateOperator(operatorName: String, passcode: String): Result<TraderAccountEntity> =
-        withContext(Dispatchers.IO) {
-            try {
-                require(passcode.length >= 4) { "Passcode must be at least 4 characters." }
-                val existing = db.traderAccountDao().getAccount()
-                val hash = sha256(passcode)
-                if (existing == null) {
-                    val created = TraderAccountEntity(
-                        operatorName = operatorName.ifBlank { "Desk Operator" },
-                        passcodeHash = hash,
-                        startingCapital = 100_000.0,
-                        availableCash = 100_000.0,
-                        realizedPnlTotal = 0.0,
-                        createdAtMs = System.currentTimeMillis(),
-                        lastAuthenticatedAtMs = System.currentTimeMillis()
-                    )
-                    db.traderAccountDao().upsertAccount(created)
-                    Result.success(created)
-                } else if (existing.passcodeHash == hash) {
-                    db.traderAccountDao().updateLastAuthenticated(System.currentTimeMillis())
-                    Result.success(existing.copy(lastAuthenticatedAtMs = System.currentTimeMillis()))
-                } else {
-                    Result.failure(IllegalArgumentException("Invalid operator passcode."))
-                }
-            } catch (e: Exception) {
-                Result.failure(e)
-            }
+    suspend fun ensureAutoOperatorAccount(): TraderAccountEntity = withContext(Dispatchers.IO) {
+        val existing = db.traderAccountDao().getAccount()
+        if (existing != null) {
+            db.traderAccountDao().updateLastAuthenticated(System.currentTimeMillis())
+            return@withContext existing
         }
+        val created = TraderAccountEntity(
+            operatorName = "Trading Desk",
+            passcodeHash = "",
+            startingCapital = 100_000.0,
+            availableCash = 100_000.0,
+            realizedPnlTotal = 0.0,
+            createdAtMs = System.currentTimeMillis(),
+            lastAuthenticatedAtMs = System.currentTimeMillis()
+        )
+        db.traderAccountDao().upsertAccount(created)
+        created
+    }
 
     suspend fun addSymbolToUniverse(symbol: String, assetClass: AssetClass, displayName: String) =
         withContext(Dispatchers.IO) {
@@ -130,6 +118,12 @@ class TradingRepository(
 
     suspend fun fetchCandles(symbol: String, assetClass: AssetClass, timeframe: Timeframe): CandleFetchResult =
         restDataSource.fetchCandles(symbol, assetClass, timeframe)
+
+    suspend fun fetchRealtimeQuote(symbol: String, assetClass: AssetClass): MarketTick? =
+        restDataSource.fetchRealtimeQuote(symbol, assetClass)
+
+    suspend fun fetchBatchRealtimeQuotes(items: List<Pair<String, AssetClass>>): List<MarketTick> =
+        restDataSource.fetchBatchRealtimeQuotes(items)
 
     suspend fun fetchOrderBookDepth(symbol: String, assetClass: AssetClass): MarketDepth? =
         restDataSource.fetchOrderBookDepth(symbol, assetClass)
@@ -186,17 +180,10 @@ class TradingRepository(
         executionMode: ExecutionMode,
         strategyTag: String = "Multi-Agent Desk"
     ): Result<String> = withContext(Dispatchers.IO) {
-        val account = db.traderAccountDao().getAccount()
-            ?: return@withContext Result.failure(IllegalStateException("Operator not authenticated."))
+        val account = ensureAutoOperatorAccount()
         val riskConfig = db.riskConfigDao().getRiskConfigSync() ?: RiskConfigEntity()
         val positions = db.positionDao().getPositionsSync()
         val journal = db.tradeJournalDao().getJournalSync()
-
-        if (executionMode == ExecutionMode.LIVE_ALPACA && !riskConfig.liveTradingAuthorized) {
-            return@withContext Result.failure(
-                SecurityException("Live trading is disabled by default. Authorize Live Trading in Risk & Broker Settings first.")
-            )
-        }
 
         val dayStartMs = System.currentTimeMillis() - 86_400_000L
         val todayTrades = db.orderDao().countFilledOrdersSince(dayStartMs)
@@ -244,23 +231,7 @@ class TradingRepository(
             return@withContext Result.failure(IllegalArgumentException(validation.reason))
         }
 
-        // If Alpaca Broker mode selected, route through Alpaca REST API
-        var brokerOrderId: String? = null
-        if (executionMode == ExecutionMode.LIVE_ALPACA || (restDataSource.hasAlpacaKeys() && executionMode != ExecutionMode.PAPER)) {
-            val brokerResp: BrokerOrderResponse = restDataSource.submitAlpacaOrder(
-                symbol = symbol,
-                qty = quantity,
-                side = side.name,
-                orderType = orderType.name,
-                limitPrice = limitOrTriggerPrice,
-                liveMode = executionMode == ExecutionMode.LIVE_ALPACA
-            )
-            if (!brokerResp.success) {
-                return@withContext Result.failure(IllegalStateException(brokerResp.message))
-            }
-            brokerOrderId = brokerResp.brokerOrderId
-        }
-
+        // Execute directly through built-in Risk-Validated Desk Simulator (no external broker)
         // Apply realistic fee (5 bps) and slippage (2 bps for market)
         val slippageBps = if (orderType == OrderType.MARKET) 0.0002 else 0.0
         val filledPrice = if (side == OrderSide.BUY) effectivePrice * (1.0 + slippageBps) else effectivePrice * (1.0 - slippageBps)
@@ -290,7 +261,7 @@ class TradingRepository(
                 slippageCost = if (status == "FILLED") slipCost else 0.0,
                 status = status,
                 executionMode = executionMode.name,
-                brokerOrderId = brokerOrderId,
+                brokerOrderId = null,
                 createdAtMs = System.currentTimeMillis()
             )
         )
@@ -373,8 +344,7 @@ class TradingRepository(
 
     suspend fun closePositionAtMarket(position: PositionEntity, livePrice: Double): Result<String> {
         val closeSide = if (position.side == OrderSide.BUY.name) OrderSide.SELL else OrderSide.BUY
-        val account = db.traderAccountDao().getAccount()
-            ?: return Result.failure(IllegalStateException("Not authenticated"))
+        val account = ensureAutoOperatorAccount()
         val fee = livePrice * position.quantity * 0.0005
         val grossPnl = if (position.side == OrderSide.BUY.name) {
             (livePrice - position.averageEntryPrice) * position.quantity
@@ -458,10 +428,5 @@ class TradingRepository(
     suspend fun resetPaperAccount(startingCapital: Double = 100_000.0) = withContext(Dispatchers.IO) {
         db.positionDao().clearAll()
         db.traderAccountDao().updateBalances(cash = startingCapital, realizedPnl = 0.0)
-    }
-
-    private fun sha256(input: String): String {
-        val bytes = MessageDigest.getInstance("SHA-256").digest(("apexquant_salt_$input").toByteArray())
-        return bytes.joinToString("") { "%02x".format(it) }
     }
 }

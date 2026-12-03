@@ -7,7 +7,7 @@ enum class AgentRole(val title: String, val code: String, val responsibility: St
     EXIT_PLANNER("Exit Planner Agent", "AGT-04", "Computes dynamic T1/T2 take-profit targets at key resistance/support and ATR multiples."),
     RISK_MANAGER("Risk Manager Agent", "AGT-05", "Validates stop-loss distance, max daily loss, drawdown limits, and portfolio exposure."),
     BUDGET_MANAGER("Budget Manager Agent", "AGT-06", "Calculates exact position size and capital allocation per configured risk-per-trade %."),
-    ORDER_EXECUTOR("Order Executor Agent", "AGT-07", "Routes validated paper or broker orders with slippage/fee checks and live-trade safeguards."),
+    ORDER_EXECUTOR("Order Executor Agent", "AGT-07", "Routes risk-validated Desk orders with realistic slippage/fee simulation and guardrails."),
     PRICE_ALERT("Price Alert Agent", "AGT-08", "Monitors real-time WebSocket ticks against user thresholds and volatility spikes."),
     EARNINGS_ANALYZER("Earnings Analyzer Agent", "AGT-09", "Evaluates earnings schedules, surprise risk, and fundamental catalysts."),
     MARKET_TREND("Market Trend Agent", "AGT-10", "Classifies macro regime (Trending Bull/Bear, High-Vol Range) across benchmark assets."),

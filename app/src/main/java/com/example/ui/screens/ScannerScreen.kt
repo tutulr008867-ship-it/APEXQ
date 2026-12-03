@@ -239,9 +239,11 @@ fun ScannerScreen(
                             FeedStatusBadge(snap.feedStatus)
                         }
                         Text(
-                            text = FormatUtils.formatPrice(snap.currentPrice),
+                            text = FormatUtils.formatPrice(snap.currentPrice, snap.symbol),
                             style = MaterialTheme.typography.titleSmall,
-                            color = TerminalColors.TextPrimary
+                            color = TerminalColors.TextPrimary,
+                            maxLines = 1,
+                            softWrap = false
                         )
                     }
                     Spacer(Modifier.height(6.dp))
@@ -281,7 +283,7 @@ fun ScannerScreen(
                     }
                     Spacer(Modifier.height(4.dp))
                     Text(
-                        text = "Sup ${FormatUtils.formatPrice(snap.supportLevel)} | Res ${FormatUtils.formatPrice(snap.resistanceLevel)} | VWAP ${FormatUtils.formatPrice(snap.vwap)}",
+                        text = "Sup ${FormatUtils.formatPrice(snap.supportLevel, snap.symbol)} | Res ${FormatUtils.formatPrice(snap.resistanceLevel, snap.symbol)} | VWAP ${FormatUtils.formatPrice(snap.vwap, snap.symbol)}",
                         style = MaterialTheme.typography.labelSmall,
                         color = TerminalColors.TextMuted
                     )
@@ -368,12 +370,12 @@ fun ScannerScreen(
                     }
                     TerminalCard(containerColor = TerminalColors.CharcoalElevated) {
                         Text(
-                            "Entry Zone: ${FormatUtils.formatPrice(signal.entryZoneLow)} – ${FormatUtils.formatPrice(signal.entryZoneHigh)}",
+                            "Entry Zone: ${FormatUtils.formatPrice(signal.entryZoneLow, selected.symbol)} – ${FormatUtils.formatPrice(signal.entryZoneHigh, selected.symbol)}",
                             style = MaterialTheme.typography.labelLarge,
                             color = TerminalColors.TextPrimary
                         )
                         Text(
-                            "Stop-Loss: ${FormatUtils.formatPrice(signal.stopLoss)}  |  Target 1: ${FormatUtils.formatPrice(signal.target1)}  |  Target 2: ${FormatUtils.formatPrice(signal.target2)}",
+                            "Stop-Loss: ${FormatUtils.formatPrice(signal.stopLoss, selected.symbol)}  |  Target 1: ${FormatUtils.formatPrice(signal.target1, selected.symbol)}  |  Target 2: ${FormatUtils.formatPrice(signal.target2, selected.symbol)}",
                             style = MaterialTheme.typography.bodySmall,
                             color = TerminalColors.BullEmerald
                         )

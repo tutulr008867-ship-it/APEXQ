@@ -38,24 +38,30 @@ object MarketUniverseSeed {
         WatchlistSymbolEntity("GLD", "SPDR Gold Shares", AssetClass.ETF.name, "NYSE ARCA", true),
         WatchlistSymbolEntity("TLT", "iShares 20+ Yr Treasury", AssetClass.ETF.name, "NASDAQ", true),
 
-        // Forex
-        WatchlistSymbolEntity("EURUSD=X", "EUR / USD Spot", AssetClass.FOREX.name, "FX", true),
-        WatchlistSymbolEntity("GBPUSD=X", "GBP / USD Spot", AssetClass.FOREX.name, "FX", true),
-        WatchlistSymbolEntity("USDJPY=X", "USD / JPY Spot", AssetClass.FOREX.name, "FX", true),
+        // Forex (Live Swissquote Interbank Spot + Yahoo FX WS)
+        WatchlistSymbolEntity("EURUSD=X", "EUR / USD Spot", AssetClass.FOREX.name, "INTERBANK SPOT", true),
+        WatchlistSymbolEntity("GBPUSD=X", "GBP / USD Spot", AssetClass.FOREX.name, "INTERBANK SPOT", true),
+        WatchlistSymbolEntity("USDJPY=X", "USD / JPY Spot", AssetClass.FOREX.name, "INTERBANK SPOT", true),
+        WatchlistSymbolEntity("EURC-USDC", "Euro Coin / USDC (WS)", AssetClass.FOREX.name, "COINBASE WS", true),
 
-        // Energy Pairs & Futures (Yahoo Public OHLCV / Delayed 15M)
+        // Energy Pairs & Futures
         WatchlistSymbolEntity("CL=F", "WTI Crude Oil / USD", AssetClass.ENERGY.name, "NYMEX", true),
         WatchlistSymbolEntity("BZ=F", "Brent Crude Oil / USD", AssetClass.ENERGY.name, "ICE", true),
         WatchlistSymbolEntity("NG=F", "Natural Gas / USD", AssetClass.ENERGY.name, "NYMEX", true),
         WatchlistSymbolEntity("RB=F", "RBOB Gasoline / USD", AssetClass.ENERGY.name, "NYMEX", true),
         WatchlistSymbolEntity("HO=F", "Heating Oil / USD", AssetClass.ENERGY.name, "NYMEX", true),
 
-        // Metal Pairs & Futures (Precious & Industrial Metals)
-        WatchlistSymbolEntity("GC=F", "Gold / USD (XAU)", AssetClass.METALS.name, "COMEX", true),
-        WatchlistSymbolEntity("SI=F", "Silver / USD (XAG)", AssetClass.METALS.name, "COMEX", true),
-        WatchlistSymbolEntity("HG=F", "Copper / USD (HG)", AssetClass.METALS.name, "COMEX", true),
-        WatchlistSymbolEntity("PL=F", "Platinum / USD (XPT)", AssetClass.METALS.name, "NYMEX", true),
-        WatchlistSymbolEntity("PA=F", "Palladium / USD (XPD)", AssetClass.METALS.name, "NYMEX", true),
+        // Metal Pairs (Swissquote Interbank Spot FIRST, then WS Tokenized Gold & COMEX Futures)
+        WatchlistSymbolEntity("XAU-USD", "Gold Spot / USD", AssetClass.METALS.name, "INTERBANK SPOT", true),
+        WatchlistSymbolEntity("XAG-USD", "Silver Spot / USD", AssetClass.METALS.name, "INTERBANK SPOT", true),
+        WatchlistSymbolEntity("XPT-USD", "Platinum Spot / USD", AssetClass.METALS.name, "INTERBANK SPOT", true),
+        WatchlistSymbolEntity("XPD-USD", "Palladium Spot / USD", AssetClass.METALS.name, "INTERBANK SPOT", true),
+        WatchlistSymbolEntity("PAXG-USD", "Gold Token / USD (WS)", AssetClass.METALS.name, "COINBASE WS", true),
+        WatchlistSymbolEntity("GC=F", "Gold Futures (COMEX)", AssetClass.METALS.name, "COMEX", true),
+        WatchlistSymbolEntity("SI=F", "Silver Futures (COMEX)", AssetClass.METALS.name, "COMEX", true),
+        WatchlistSymbolEntity("HG=F", "Copper Futures (COMEX)", AssetClass.METALS.name, "COMEX", true),
+        WatchlistSymbolEntity("PL=F", "Platinum Futures (NYMEX)", AssetClass.METALS.name, "NYMEX", true),
+        WatchlistSymbolEntity("PA=F", "Palladium Futures (NYMEX)", AssetClass.METALS.name, "NYMEX", true),
 
         // Equity Index Futures
         WatchlistSymbolEntity("ES=F", "E-mini S&P 500 Futures", AssetClass.FUTURES.name, "CME", true),
@@ -63,7 +69,9 @@ object MarketUniverseSeed {
     )
 
     fun commodityPairs(): List<WatchlistSymbolEntity> = defaultSymbols().filter {
-        it.assetClass == AssetClass.ENERGY.name || it.assetClass == AssetClass.METALS.name
+        it.assetClass == AssetClass.ENERGY.name ||
+            it.assetClass == AssetClass.METALS.name ||
+            it.symbol in setOf("EURUSD=X", "GBPUSD=X", "USDJPY=X", "EURC-USDC")
     }
 
     val expandedInstitutionalTickers: List<WatchlistSymbolEntity> by lazy {

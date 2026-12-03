@@ -51,9 +51,14 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlin.math.abs
 
 enum class WorkstationTab(val label: String) {
@@ -77,9 +82,6 @@ data class ReplayState(
 )
 
 data class WorkstationUiState(
-    val isAuthenticated: Boolean = false,
-    val hasExistingAccount: Boolean = false,
-    val authError: String? = null,
     val activeTab: WorkstationTab = WorkstationTab.DESK,
     val selectedSymbol: String = "BTC-USD",
     val selectedAssetClass: AssetClass = AssetClass.CRYPTO,
@@ -92,6 +94,9 @@ data class WorkstationUiState(
     val activeChartSignal: ChartTradeSignal? = null,
     val timeframeSignals: Map<Timeframe, ChartTradeSignal> = emptyMap(),
     val isLoadingAllTimeframeSignals: Boolean = false,
+    val signalRefreshIntervalMinutes: Int = 15,
+    val lastSignalUpdatedAtMs: Long = 0L,
+    val nextSignalRefreshAtMs: Long = 0L,
     val marketDepth: MarketDepth? = null,
     val scannerSnapshots: List<TechnicalSnapshot> = emptyList(),
     val isScanningUniverse: Boolean = false,
@@ -163,91 +168,134 @@ class TradingWorkstationViewModel @JvmOverloads constructor(
     val showMacd = repository.preferences.showMacd.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
 
     val hasFinnhubKey: Boolean get() = repository.restDataSource.hasFinnhubKey()
-    val hasAlpacaKeys: Boolean get() = repository.restDataSource.hasAlpacaKeys()
     val isFirebaseAiConnected: Boolean get() = repository.aiRepository.isFirebaseAiConnected
 
     private var replayJob: Job? = null
     private var liveCandleSyncJob: Job? = null
+    private var liveRestQuoteLoopJob: Job? = null
+    private var watchlistQuoteLoopJob: Job? = null
+    private var signalRotationJob: Job? = null
     private var alertMonitorJob: Job? = null
 
     init {
         viewModelScope.launch {
             repository.ensureSeededDefaults()
-            val existing = repository.getAccountSync()
-            _uiState.update { it.copy(hasExistingAccount = existing != null) }
+            repository.ensureAutoOperatorAccount()
+            bootLiveDesk()
         }
     }
 
-    fun authenticate(operatorName: String, passcode: String) {
-        viewModelScope.launch {
-            val result = repository.registerOrAuthenticateOperator(operatorName, passcode)
-            result.onSuccess {
-                _uiState.update { it.copy(isAuthenticated = true, authError = null) }
-                bootLiveDesk()
-            }.onFailure { err ->
-                _uiState.update { it.copy(authError = err.message ?: "Authentication failed.") }
-            }
-        }
-    }
-
-    fun lockTerminalSession() {
-        repository.wsClient.closeAll()
-        replayJob?.cancel()
-        liveCandleSyncJob?.cancel()
-        alertMonitorJob?.cancel()
-        _uiState.update { it.copy(isAuthenticated = false, authError = null) }
+    private fun isCoinbaseWsSymbol(symbol: String, assetClass: AssetClass): Boolean {
+        val s = symbol.uppercase()
+        return assetClass == AssetClass.CRYPTO || s == "PAXG-USD" || s == "EURC-USDC" || s == "EURC-USD"
     }
 
     private fun bootLiveDesk() {
         viewModelScope.launch {
             val symbols = repository.getEnabledUniverseSync()
-            val cryptoSyms = symbols.filter { it.assetClass == AssetClass.CRYPTO.name }.map { it.symbol }
+            val coinbaseSyms = symbols.mapNotNull { entity ->
+                val ac = AssetClass.entries.firstOrNull { it.name == entity.assetClass } ?: AssetClass.STOCK
+                if (isCoinbaseWsSymbol(entity.symbol, ac)) entity.symbol to ac else null
+            }
             val eqSyms = symbols.filter { it.assetClass == AssetClass.STOCK.name || it.assetClass == AssetClass.ETF.name }.map { it.symbol }
-            repository.wsClient.startStreams(cryptoSyms, eqSyms)
+            val yahooSyms = symbols.mapNotNull { entity ->
+                val ac = AssetClass.entries.firstOrNull { it.name == entity.assetClass } ?: AssetClass.STOCK
+                if (isCoinbaseWsSymbol(entity.symbol, ac) || entity.symbol in setOf("XAU-USD", "XAG-USD", "XPT-USD", "XPD-USD")) {
+                    null
+                } else {
+                    entity.symbol to ac
+                }
+            }
+            repository.wsClient.startStreams(coinbaseSyms, eqSyms, yahooSyms)
 
             loadSymbolChart(_uiState.value.selectedSymbol, _uiState.value.selectedAssetClass, _uiState.value.selectedTimeframe)
             refreshIntel()
-            scanMarketUniverse(maxSymbolsToScan = 28)
+            scanMarketUniverse(maxSymbolsToScan = 60)
             startRealtimeLoops()
         }
     }
 
     private fun startRealtimeLoops() {
-        // Live candle tail updates from WebSocket ticks at 60fps-capable StateFlow rate
+        // Live candle tail updates ONLY for the selected symbol & active timeframe when its price actually changes
+        // (Does NOT regenerate SL/TP signal overlay on every tick, preventing chart & UI shake)
         liveCandleSyncJob?.cancel()
         liveCandleSyncJob = viewModelScope.launch(Dispatchers.Default) {
-            ticks.collectLatest { tickMap ->
-                val sym = _uiState.value.selectedSymbol
-                val tick = tickMap[sym] ?: return@collectLatest
+            combine(
+                ticks,
+                _uiState.map { it.selectedSymbol to it.selectedTimeframe }.distinctUntilChanged()
+            ) { tickMap, (sym, tf) ->
+                Triple(sym, tf, tickMap[sym])
+            }.distinctUntilChanged().collectLatest { (sym, tf, tick) ->
+                if (tick == null) return@collectLatest
+                val barIntervalMs = tf.coinbaseGranularitySec * 1000L
                 _uiState.update { state ->
-                    if (state.candles.isEmpty()) return@update state
+                    if (state.selectedSymbol != sym || state.candles.isEmpty()) return@update state
                     val last = state.candles.last()
+                    val lastBucket = last.timestampMs / barIntervalMs
+                    val tickBucket = tick.timestampMs / barIntervalMs
+                    if (tickBucket > lastBucket) {
+                        val openPrice = last.close
+                        val newBar = Candle(
+                            timestampMs = tickBucket * barIntervalMs,
+                            open = openPrice,
+                            high = maxOf(openPrice, tick.price),
+                            low = minOf(openPrice, tick.price),
+                            close = tick.price,
+                            volume = 0.0
+                        )
+                        return@update state.copy(
+                            candles = (state.candles + newBar).takeLast(200),
+                            candlesFeedStatus = tick.feedStatus
+                        )
+                    }
+                    if (last.close == tick.price && state.candlesFeedStatus == tick.feedStatus) {
+                        return@update state
+                    }
                     val updatedLast = last.copy(
                         close = tick.price,
                         high = maxOf(last.high, tick.price),
                         low = minOf(last.low, tick.price)
                     )
-                    val updatedCandles = state.candles.dropLast(1) + updatedLast
-                    val updatedSignal = TechnicalIndicatorEngine.generateChartSignal(
-                        symbol = sym,
-                        timeframe = state.selectedTimeframe,
-                        candles = updatedCandles,
-                        feedStatus = tick.feedStatus
-                    )
-                    val updatedMatrix = if (updatedSignal != null) {
-                        state.timeframeSignals + (state.selectedTimeframe to updatedSignal)
-                    } else {
-                        state.timeframeSignals
-                    }
                     state.copy(
-                        candles = updatedCandles,
-                        candlesFeedStatus = tick.feedStatus,
-                        activeChartSignal = updatedSignal ?: state.activeChartSignal,
-                        timeframeSignals = updatedMatrix
+                        candles = state.candles.dropLast(1) + updatedLast,
+                        candlesFeedStatus = tick.feedStatus
                     )
                 }
             }
         }
+
+        // Active symbol sub-second live quote poller (keeps Spot Metals/FX/non-WS moving continuously like MetaTrader)
+        liveRestQuoteLoopJob?.cancel()
+        liveRestQuoteLoopJob = viewModelScope.launch(Dispatchers.IO) {
+            while (true) {
+                delay(650L)
+                val state = _uiState.value
+                val sym = state.selectedSymbol
+                val ac = state.selectedAssetClass
+                val existing = ticks.value[sym]
+                val wsFresh = existing != null &&
+                    existing.feedStatus == FeedStatus.LIVE_WS &&
+                    (System.currentTimeMillis() - existing.timestampMs) < 900L
+                if (!wsFresh) {
+                    repository.fetchRealtimeQuote(sym, ac)?.let { liveTick ->
+                        repository.wsClient.injectRestSnapshotTicks(listOf(liveTick))
+                    }
+                }
+            }
+        }
+
+        // All-pairs watchlist live quote poller every 2s (Swissquote Spot + Coinbase Exchange + Yahoo/Finnhub)
+        watchlistQuoteLoopJob?.cancel()
+        watchlistQuoteLoopJob = viewModelScope.launch(Dispatchers.IO) {
+            refreshAllWatchlistQuotes()
+            while (true) {
+                delay(2_000L)
+                refreshAllWatchlistQuotes()
+            }
+        }
+
+        // Signal rotation loop every 5-30 minutes
+        startSignalRotationLoop()
 
         // Price Alert Agent monitoring loop
         alertMonitorJob?.cancel()
@@ -264,6 +312,113 @@ class TradingWorkstationViewModel @JvmOverloads constructor(
                     }
                 }
             }
+        }
+    }
+
+    private suspend fun refreshAllWatchlistQuotes() {
+        val now = System.currentTimeMillis()
+        val currentTicks = ticks.value
+        val items = repository.getEnabledUniverseSync()
+            .sortedBy { symbolScanPriority(it.symbol) }
+            .take(60)
+            .mapNotNull { entity ->
+                val ac = AssetClass.entries.firstOrNull { it.name == entity.assetClass } ?: AssetClass.STOCK
+                val existing = currentTicks[entity.symbol]
+                val wsFresh = existing != null &&
+                    existing.feedStatus == FeedStatus.LIVE_WS &&
+                    (now - existing.timestampMs) < 2_500L
+                if (wsFresh) null else entity.symbol to ac
+            }
+        if (items.isEmpty()) return
+        val liveQuotes = repository.fetchBatchRealtimeQuotes(items)
+        repository.wsClient.injectRestSnapshotTicks(liveQuotes)
+    }
+
+    private fun symbolScanPriority(symbol: String): Int = when (symbol.uppercase()) {
+        "XAU-USD" -> 0
+        "XAG-USD" -> 1
+        "XPT-USD" -> 2
+        "XPD-USD" -> 3
+        "PAXG-USD" -> 4
+        "EURUSD=X" -> 5
+        "GBPUSD=X" -> 6
+        "USDJPY=X" -> 7
+        "EURC-USDC" -> 8
+        "BTC-USD" -> 9
+        "ETH-USD" -> 10
+        "SOL-USD" -> 11
+        "CL=F" -> 12
+        "BZ=F" -> 13
+        "NG=F" -> 14
+        "GC=F" -> 15
+        "SI=F" -> 16
+        else -> 50
+    }
+
+    private fun startSignalRotationLoop() {
+        signalRotationJob?.cancel()
+        signalRotationJob = viewModelScope.launch(Dispatchers.IO) {
+            while (true) {
+                val intervalMs = _uiState.value.signalRefreshIntervalMinutes.coerceIn(5, 30) * 60_000L
+                val nextAt = _uiState.value.nextSignalRefreshAtMs
+                val waitMs = if (nextAt > System.currentTimeMillis()) {
+                    (nextAt - System.currentTimeMillis()).coerceAtLeast(1_000L)
+                } else {
+                    intervalMs
+                }
+                delay(waitMs)
+                rotateSignalCycle()
+            }
+        }
+    }
+
+    private suspend fun rotateSignalCycle() {
+        val state = _uiState.value
+        val sym = state.selectedSymbol
+        val ac = state.selectedAssetClass
+        val tf = state.selectedTimeframe
+        val res = repository.fetchCandles(sym, ac, tf)
+        val candlesToUse = if (res.candles.isNotEmpty()) res.candles else state.candles
+        val statusToUse = if (res.candles.isNotEmpty()) res.feedStatus else state.candlesFeedStatus
+        val sig = TechnicalIndicatorEngine.generateChartSignal(
+            symbol = sym,
+            timeframe = tf,
+            candles = candlesToUse,
+            feedStatus = statusToUse
+        )
+        val now = System.currentTimeMillis()
+        val intervalMs = state.signalRefreshIntervalMinutes.coerceIn(5, 30) * 60_000L
+        _uiState.update { curr ->
+            if (curr.selectedSymbol != sym) return@update curr
+            val updatedMap = if (sig != null) curr.timeframeSignals + (tf to sig) else curr.timeframeSignals
+            curr.copy(
+                candles = if (res.candles.isNotEmpty()) res.candles else curr.candles,
+                candlesFeedStatus = statusToUse,
+                candlesSourceName = if (res.candles.isNotEmpty()) res.sourceName else curr.candlesSourceName,
+                activeChartSignal = sig ?: curr.activeChartSignal,
+                timeframeSignals = updatedMap,
+                lastSignalUpdatedAtMs = now,
+                nextSignalRefreshAtMs = now + intervalMs
+            )
+        }
+        runAgentOrchestration()
+    }
+
+    fun setSignalRefreshInterval(minutes: Int) {
+        val clamped = minutes.coerceIn(5, 30)
+        val now = System.currentTimeMillis()
+        _uiState.update {
+            it.copy(
+                signalRefreshIntervalMinutes = clamped,
+                nextSignalRefreshAtMs = now + clamped * 60_000L
+            )
+        }
+        startSignalRotationLoop()
+    }
+
+    fun refreshChartSignalNow() {
+        viewModelScope.launch(Dispatchers.IO) {
+            rotateSignalCycle()
         }
     }
 
@@ -293,36 +448,61 @@ class TradingWorkstationViewModel @JvmOverloads constructor(
                     timeframeSignals = if (switchingSymbol) emptyMap() else it.timeframeSignals
                 )
             }
-            val result = repository.fetchCandles(symbol, assetClass, timeframe)
-            val depth = repository.fetchOrderBookDepth(symbol, assetClass)
+            val (result, liveQuote, depth) = coroutineScope {
+                val cDef = async { repository.fetchCandles(symbol, assetClass, timeframe) }
+                val qDef = async { repository.fetchRealtimeQuote(symbol, assetClass) }
+                val dDef = async { repository.fetchOrderBookDepth(symbol, assetClass) }
+                Triple(cDef.await(), qDef.await(), dDef.await())
+            }
+            val existingWsTick = ticks.value[symbol]?.takeIf {
+                it.feedStatus == FeedStatus.LIVE_WS && (System.currentTimeMillis() - it.timestampMs) < 5_000L
+            }
+            val spotPrice = existingWsTick?.price ?: liveQuote?.price
+            val effectiveStatus = existingWsTick?.feedStatus ?: liveQuote?.feedStatus ?: result.feedStatus
+            val effectiveSource = existingWsTick?.sourceName ?: liveQuote?.sourceName ?: result.sourceName
+            val alignedCandles = if (result.candles.isNotEmpty() && spotPrice != null && spotPrice > 0.0) {
+                val last = result.candles.last()
+                result.candles.dropLast(1) + last.copy(
+                    close = spotPrice,
+                    high = maxOf(last.high, spotPrice),
+                    low = minOf(last.low, spotPrice)
+                )
+            } else {
+                result.candles
+            }
             val tfSignal = TechnicalIndicatorEngine.generateChartSignal(
                 symbol = symbol,
                 timeframe = timeframe,
-                candles = result.candles,
-                feedStatus = result.feedStatus
+                candles = alignedCandles,
+                feedStatus = effectiveStatus
             )
+            val now = System.currentTimeMillis()
             _uiState.update { state ->
                 val updatedMap = if (tfSignal != null) {
                     state.timeframeSignals + (timeframe to tfSignal)
                 } else state.timeframeSignals
+                val intervalMs = state.signalRefreshIntervalMinutes.coerceIn(5, 30) * 60_000L
                 state.copy(
-                    candles = result.candles,
-                    candlesFeedStatus = result.feedStatus,
-                    candlesSourceName = result.sourceName,
+                    candles = alignedCandles,
+                    candlesFeedStatus = effectiveStatus,
+                    candlesSourceName = effectiveSource,
                     candlesNote = result.note,
                     isLoadingCandles = false,
                     activeChartSignal = tfSignal,
                     timeframeSignals = updatedMap,
+                    lastSignalUpdatedAtMs = now,
+                    nextSignalRefreshAtMs = now + intervalMs,
                     marketDepth = depth,
-                    replayState = ReplayState(currentBarIndex = minOf(35, (result.candles.size - 1).coerceAtLeast(0)))
+                    replayState = ReplayState(currentBarIndex = minOf(35, (alignedCandles.size - 1).coerceAtLeast(0)))
                 )
             }
-            // Inject snapshot tick if WS doesn't carry this symbol (e.g. Stocks/FX/Futures)
-            if (result.candles.isNotEmpty()) {
-                val last = result.candles.last()
-                val first = result.candles.first()
-                val chg = last.close - first.open
-                val pct = if (first.open > 0) (chg / first.open) * 100.0 else 0.0
+            if (liveQuote != null) {
+                repository.wsClient.injectRestSnapshotTicks(listOf(liveQuote))
+            } else if (alignedCandles.isNotEmpty()) {
+                val last = alignedCandles.last()
+                val basePrice = result.previousClose ?: alignedCandles.first().open
+                val chg = last.close - basePrice
+                val pct = if (basePrice > 0) (chg / basePrice) * 100.0 else 0.0
                 repository.wsClient.injectRestSnapshotTicks(
                     listOf(
                         MarketTick(
@@ -331,14 +511,14 @@ class TradingWorkstationViewModel @JvmOverloads constructor(
                             price = last.close,
                             bid = last.close,
                             ask = last.close,
-                            volume24h = result.candles.sumOf { c -> c.volume },
+                            volume24h = alignedCandles.sumOf { c -> c.volume },
                             change24h = chg,
                             changePercent24h = pct,
-                            high24h = result.candles.maxOf { c -> c.high },
-                            low24h = result.candles.minOf { c -> c.low },
+                            high24h = alignedCandles.maxOf { c -> c.high },
+                            low24h = alignedCandles.minOf { c -> c.low },
                             feedStatus = result.feedStatus,
                             sourceName = result.sourceName,
-                            timestampMs = System.currentTimeMillis()
+                            timestampMs = now
                         )
                     )
                 )
@@ -387,52 +567,55 @@ class TradingWorkstationViewModel @JvmOverloads constructor(
         }
     }
 
-    fun scanMarketUniverse(maxSymbolsToScan: Int = 35) {
+    fun scanMarketUniverse(maxSymbolsToScan: Int = 60) {
         if (_uiState.value.isScanningUniverse) return
         viewModelScope.launch(Dispatchers.IO) {
-            _uiState.update { it.copy(isScanningUniverse = true, scanProgressText = "Preparing scanner...") }
-            val items = repository.getEnabledUniverseSync().take(maxSymbolsToScan)
-            val snapshots = mutableListOf<TechnicalSnapshot>()
-            val ticksToInject = mutableListOf<MarketTick>()
-
-            items.forEachIndexed { index, item ->
-                val ac = AssetClass.entries.firstOrNull { it.name == item.assetClass } ?: AssetClass.STOCK
-                _uiState.update { it.copy(scanProgressText = "Scanning ${item.symbol} (${index + 1}/${items.size})") }
-                val res = repository.fetchCandles(item.symbol, ac, Timeframe.M15)
-                if (res.candles.size >= 15) {
-                    val snap = TechnicalIndicatorEngine.analyzeSnapshot(
-                        symbol = item.symbol,
-                        assetClass = ac,
-                        candles = res.candles,
-                        feedStatus = res.feedStatus,
-                        sourceName = res.sourceName
-                    )
-                    if (snap != null) snapshots.add(snap)
-
-                    val last = res.candles.last()
-                    val first = res.candles.first()
-                    val chg = last.close - first.open
-                    val pct = if (first.open > 0) (chg / first.open) * 100.0 else 0.0
-                    ticksToInject.add(
-                        MarketTick(
-                            symbol = item.symbol,
-                            assetClass = ac,
-                            price = last.close,
-                            bid = last.close,
-                            ask = last.close,
-                            volume24h = res.candles.sumOf { it.volume },
-                            change24h = chg,
-                            changePercent24h = pct,
-                            high24h = res.candles.maxOf { it.high },
-                            low24h = res.candles.minOf { it.low },
-                            feedStatus = res.feedStatus,
-                            sourceName = res.sourceName,
-                            timestampMs = System.currentTimeMillis()
-                        )
-                    )
-                }
+            _uiState.update { it.copy(isScanningUniverse = true, scanProgressText = "Scanning live multi-asset universe...") }
+            val items = repository.getEnabledUniverseSync()
+                .sortedBy { symbolScanPriority(it.symbol) }
+                .take(maxSymbolsToScan)
+            val semaphore = Semaphore(6)
+            val results = coroutineScope {
+                items.map { item ->
+                    async {
+                        semaphore.withPermit {
+                            val ac = AssetClass.entries.firstOrNull { it.name == item.assetClass } ?: AssetClass.STOCK
+                            val res = repository.fetchCandles(item.symbol, ac, Timeframe.M15)
+                            if (res.candles.size < 15) return@withPermit null
+                            val snap = TechnicalIndicatorEngine.analyzeSnapshot(
+                                symbol = item.symbol,
+                                assetClass = ac,
+                                candles = res.candles,
+                                feedStatus = res.feedStatus,
+                                sourceName = res.sourceName
+                            )
+                            val last = res.candles.last()
+                            val basePrice = res.previousClose ?: res.candles.first().open
+                            val chg = last.close - basePrice
+                            val pct = if (basePrice > 0) (chg / basePrice) * 100.0 else 0.0
+                            val tick = MarketTick(
+                                symbol = item.symbol,
+                                assetClass = ac,
+                                price = res.regularMarketPrice ?: last.close,
+                                bid = res.regularMarketPrice ?: last.close,
+                                ask = res.regularMarketPrice ?: last.close,
+                                volume24h = res.candles.sumOf { it.volume },
+                                change24h = chg,
+                                changePercent24h = pct,
+                                high24h = res.candles.maxOf { it.high },
+                                low24h = res.candles.minOf { it.low },
+                                feedStatus = res.feedStatus,
+                                sourceName = res.sourceName,
+                                timestampMs = System.currentTimeMillis()
+                            )
+                            snap to tick
+                        }
+                    }
+                }.awaitAll().filterNotNull()
             }
 
+            val snapshots = results.mapNotNull { it.first }
+            val ticksToInject = results.map { it.second }
             repository.wsClient.injectRestSnapshotTicks(ticksToInject)
             _uiState.update {
                 it.copy(
@@ -461,9 +644,22 @@ class TradingWorkstationViewModel @JvmOverloads constructor(
         viewModelScope.launch {
             repository.addSymbolToUniverse(symbol, assetClass, symbol)
             val all = repository.getEnabledUniverseSync()
+            val coinbaseSyms = all.mapNotNull { entity ->
+                val ac = AssetClass.entries.firstOrNull { it.name == entity.assetClass } ?: AssetClass.STOCK
+                if (isCoinbaseWsSymbol(entity.symbol, ac)) entity.symbol to ac else null
+            }
+            val yahooSyms = all.mapNotNull { entity ->
+                val ac = AssetClass.entries.firstOrNull { it.name == entity.assetClass } ?: AssetClass.STOCK
+                if (isCoinbaseWsSymbol(entity.symbol, ac) || entity.symbol in setOf("XAU-USD", "XAG-USD", "XPT-USD", "XPD-USD")) {
+                    null
+                } else {
+                    entity.symbol to ac
+                }
+            }
             repository.wsClient.updateSubscriptions(
-                all.filter { it.assetClass == AssetClass.CRYPTO.name }.map { it.symbol },
-                all.filter { it.assetClass == AssetClass.STOCK.name || it.assetClass == AssetClass.ETF.name }.map { it.symbol }
+                coinbaseSyms,
+                all.filter { it.assetClass == AssetClass.STOCK.name || it.assetClass == AssetClass.ETF.name }.map { it.symbol },
+                yahooSyms
             )
             _uiState.update { it.copy(statusBanner = "Added ${symbol.uppercase()} to market universe (${all.size}/1000).") }
         }

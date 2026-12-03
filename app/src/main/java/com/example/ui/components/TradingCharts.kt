@@ -39,14 +39,18 @@ import androidx.compose.ui.text.TextMeasurer
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.domain.model.Candle
 import com.example.domain.model.ChartTradeSignal
 import com.example.domain.model.MarketDepth
+import com.example.domain.model.MarketTick
+import com.example.domain.model.Timeframe
 import com.example.domain.quant.TechnicalIndicatorEngine
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.TerminalColors
+import kotlinx.coroutines.delay
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
@@ -54,7 +58,8 @@ import kotlin.math.roundToInt
 
 /**
  * High-frequency 60fps Jetpack Compose Canvas candlestick chart with EMA(9/21), VWAP,
- * interactive pan & crosshair inspection, volume bars, and optional RSI/MACD sub-panes.
+ * interactive pan & crosshair inspection, volume bars, MetaTrader Bid/Ask lines + bar countdown,
+ * and optional RSI/MACD sub-panes.
  */
 @Composable
 fun LiveCandlestickChart(
@@ -64,30 +69,16 @@ fun LiveCandlestickChart(
     showRsi: Boolean,
     showMacd: Boolean,
     modifier: Modifier = Modifier,
+    symbol: String? = null,
     visibleCount: Int = 60,
     chartSignal: ChartTradeSignal? = null,
-    showSignalOverlay: Boolean = true
+    showSignalOverlay: Boolean = true,
+    liveTick: MarketTick? = null,
+    timeframe: Timeframe = Timeframe.M15
 ) {
     val textMeasurer = rememberTextMeasurer()
     var panOffsetBars by remember(candles.size) { mutableFloatStateOf(0f) }
     var crosshairIndex by remember { mutableStateOf<Int?>(null) }
-    var currentFps by remember { mutableIntStateOf(60) }
-
-    // Real 60fps render frame-pacing telemetry loop
-    LaunchedEffect(Unit) {
-        var frames = 0
-        var lastSecondNs = System.nanoTime()
-        while (true) {
-            withFrameNanos { nowNs ->
-                frames++
-                if (nowNs - lastSecondNs >= 1_000_000_000L) {
-                    currentFps = frames.coerceIn(1, 120)
-                    frames = 0
-                    lastSecondNs = nowNs
-                }
-            }
-        }
-    }
 
     if (candles.isEmpty()) {
         Box(
@@ -119,6 +110,14 @@ fun LiveCandlestickChart(
     val startIdx = (endIdx - count).coerceAtLeast(0)
     val window = candles.subList(startIdx, endIdx)
 
+    var barCountdownText by remember(timeframe) { mutableStateOf(formatBarCountdown(timeframe)) }
+    LaunchedEffect(timeframe, candles.isNotEmpty()) {
+        while (true) {
+            barCountdownText = formatBarCountdown(timeframe)
+            delay(1_000L)
+        }
+    }
+
     val inspectedCandle = crosshairIndex?.let { localIdx ->
         window.getOrNull(localIdx)
     } ?: window.last()
@@ -133,18 +132,19 @@ fun LiveCandlestickChart(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                text = "O:${FormatUtils.formatPrice(inspectedCandle.open)}  " +
-                    "H:${FormatUtils.formatPrice(inspectedCandle.high)}  " +
-                    "L:${FormatUtils.formatPrice(inspectedCandle.low)}  " +
-                    "C:${FormatUtils.formatPrice(inspectedCandle.close)}",
+                text = "O:${FormatUtils.formatPrice(inspectedCandle.open, symbol)}  " +
+                    "H:${FormatUtils.formatPrice(inspectedCandle.high, symbol)}  " +
+                    "L:${FormatUtils.formatPrice(inspectedCandle.low, symbol)}  " +
+                    "C:${FormatUtils.formatPrice(inspectedCandle.close, symbol)}",
                 style = MaterialTheme.typography.labelSmall,
-                color = if (inspectedCandle.close >= inspectedCandle.open) TerminalColors.BullEmerald else TerminalColors.BearCrimson
+                color = if (inspectedCandle.close >= inspectedCandle.open) TerminalColors.BullEmerald else TerminalColors.BearCrimson,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
             )
-            Text(
-                text = "${currentFps} FPS",
-                style = MaterialTheme.typography.labelSmall,
-                color = TerminalColors.TelemetryCyan
-            )
+            Spacer(Modifier.width(8.dp))
+            FpsTelemetryBadge()
         }
 
         // Main Candlestick Canvas
@@ -173,7 +173,8 @@ fun LiveCandlestickChart(
                         }
                     }
             ) {
-                val w = size.width - 56.dp.toPx()
+                val axisGutter = 72.dp.toPx()
+                val w = (size.width - axisGutter).coerceAtLeast(100f)
                 val h = size.height
                 val priceAreaH = h * 0.80f
                 val volAreaTop = priceAreaH + 4.dp.toPx()
@@ -181,6 +182,10 @@ fun LiveCandlestickChart(
 
                 var minPrice = window.minOf { it.low }
                 var maxPrice = window.maxOf { it.high }
+                if (liveTick != null && liveTick.bid > 0.0 && liveTick.ask > 0.0) {
+                    minPrice = minOf(minPrice, liveTick.bid, liveTick.ask)
+                    maxPrice = maxOf(maxPrice, liveTick.bid, liveTick.ask)
+                }
                 if (showSignalOverlay && chartSignal != null) {
                     minPrice = minOf(minPrice, chartSignal.stopLoss, chartSignal.entryPrice, chartSignal.takeProfit1)
                     maxPrice = maxOf(maxPrice, chartSignal.stopLoss, chartSignal.entryPrice, chartSignal.takeProfit1)
@@ -206,7 +211,7 @@ fun LiveCandlestickChart(
                         strokeWidth = 1f
                     )
                     val labelPrice = maxPrice - frac * priceRange
-                    drawAxisLabel(textMeasurer, FormatUtils.formatPrice(labelPrice), w + 4.dp.toPx(), y - 6.dp.toPx(), TerminalColors.TextMuted)
+                    drawAxisLabel(textMeasurer, FormatUtils.formatPrice(labelPrice, symbol), w + 4.dp.toPx(), y - 6.dp.toPx(), TerminalColors.TextMuted)
                 }
 
                 val maxVol = window.maxOf { it.volume }.coerceAtLeast(1.0)
@@ -292,7 +297,7 @@ fun LiveCandlestickChart(
                             textMeasurer = textMeasurer,
                             y = yTp2Raw,
                             chartWidth = w,
-                            tagText = "TP2 ${FormatUtils.formatPrice(chartSignal.takeProfit2)}",
+                            tagText = "TP2 ${FormatUtils.formatPrice(chartSignal.takeProfit2, symbol)}",
                             color = TerminalColors.BullEmerald.copy(alpha = 0.85f),
                             dashed = true
                         )
@@ -303,7 +308,7 @@ fun LiveCandlestickChart(
                         textMeasurer = textMeasurer,
                         y = yTp1,
                         chartWidth = w,
-                        tagText = "TP1 ${FormatUtils.formatPrice(chartSignal.takeProfit1)}",
+                        tagText = "TP1 ${FormatUtils.formatPrice(chartSignal.takeProfit1, symbol)}",
                         color = TerminalColors.BullEmerald,
                         dashed = true
                     )
@@ -313,7 +318,7 @@ fun LiveCandlestickChart(
                         textMeasurer = textMeasurer,
                         y = yEntry,
                         chartWidth = w,
-                        tagText = "ENTRY ${FormatUtils.formatPrice(chartSignal.entryPrice)}",
+                        tagText = "ENTRY ${FormatUtils.formatPrice(chartSignal.entryPrice, symbol)}",
                         color = TerminalColors.GoldAccent,
                         dashed = false
                     )
@@ -323,29 +328,40 @@ fun LiveCandlestickChart(
                         textMeasurer = textMeasurer,
                         y = ySl,
                         chartWidth = w,
-                        tagText = "SL ${FormatUtils.formatPrice(chartSignal.stopLoss)}",
+                        tagText = "SL ${FormatUtils.formatPrice(chartSignal.stopLoss, symbol)}",
                         color = TerminalColors.BearCrimson,
                         dashed = true
                     )
                 }
 
-                // Live Price Dashed Marker
-                val lastPrice = window.last().close
-                val lastY = yForPrice(lastPrice).coerceIn(4f, priceAreaH - 4f)
+                // Live MetaTrader-style Bid & Ask Lines + Right-Axis Countdown Pill
+                val bidPrice = liveTick?.bid?.takeIf { it > 0.0 } ?: window.last().close
+                val askPrice = liveTick?.ask?.takeIf { it > 0.0 } ?: bidPrice
+                if (askPrice > bidPrice) {
+                    val askY = yForPrice(askPrice).coerceIn(2f, priceAreaH - 2f)
+                    drawLine(
+                        color = TerminalColors.BearCrimson.copy(alpha = 0.85f),
+                        start = Offset(0f, askY),
+                        end = Offset(w, askY),
+                        strokeWidth = 1.2f
+                    )
+                }
+                val lastY = yForPrice(bidPrice).coerceIn(8f, priceAreaH - 12f)
                 val lastColor = if (window.last().close >= window.last().open) TerminalColors.BullEmerald else TerminalColors.BearCrimson
                 drawLine(
-                    color = lastColor.copy(alpha = 0.7f),
+                    color = lastColor.copy(alpha = 0.85f),
                     start = Offset(0f, lastY),
                     end = Offset(w, lastY),
-                    strokeWidth = 1.5f,
-                    pathEffect = PathEffect.dashPathEffect(floatArrayOf(8f, 6f), 0f)
+                    strokeWidth = 1.4f,
+                    pathEffect = PathEffect.dashPathEffect(floatArrayOf(8f, 5f), 0f)
                 )
                 drawRect(
                     color = lastColor,
-                    topLeft = Offset(w + 2.dp.toPx(), lastY - 8.dp.toPx()),
-                    size = Size(52.dp.toPx(), 16.dp.toPx())
+                    topLeft = Offset(w + 2.dp.toPx(), lastY - 9.dp.toPx()),
+                    size = Size(68.dp.toPx(), 24.dp.toPx())
                 )
-                drawAxisLabel(textMeasurer, FormatUtils.formatPrice(lastPrice), w + 4.dp.toPx(), lastY - 6.dp.toPx(), TerminalColors.ObsidianBg)
+                drawAxisLabel(textMeasurer, FormatUtils.formatPrice(bidPrice, symbol), w + 4.dp.toPx(), lastY - 8.dp.toPx(), TerminalColors.ObsidianBg)
+                drawAxisLabel(textMeasurer, barCountdownText, w + 4.dp.toPx(), lastY + 2.dp.toPx(), TerminalColors.ObsidianBg)
 
                 // Crosshair
                 crosshairIndex?.let { idx ->
@@ -445,6 +461,46 @@ fun LiveCandlestickChart(
     }
 }
 
+@Composable
+private fun FpsTelemetryBadge() {
+    var currentFps by remember { mutableIntStateOf(60) }
+    LaunchedEffect(Unit) {
+        var frames = 0
+        var lastSecondNs = System.nanoTime()
+        while (true) {
+            withFrameNanos { nowNs ->
+                frames++
+                if (nowNs - lastSecondNs >= 1_000_000_000L) {
+                    currentFps = frames.coerceIn(1, 120)
+                    frames = 0
+                    lastSecondNs = nowNs
+                }
+            }
+        }
+    }
+    Text(
+        text = "${currentFps} FPS",
+        style = MaterialTheme.typography.labelSmall,
+        color = TerminalColors.TelemetryCyan,
+        maxLines = 1,
+        softWrap = false
+    )
+}
+
+private fun formatBarCountdown(timeframe: Timeframe): String {
+    val intervalSec = timeframe.coinbaseGranularitySec.toLong().coerceAtLeast(60L)
+    val nowSec = System.currentTimeMillis() / 1000L
+    val remSec = (intervalSec - (nowSec % intervalSec)).coerceIn(0L, intervalSec)
+    val hrs = remSec / 3600L
+    val mins = (remSec % 3600L) / 60L
+    val secs = remSec % 60L
+    return if (hrs > 0) {
+        String.format(java.util.Locale.US, "%02d:%02d:%02d", hrs, mins, secs)
+    } else {
+        String.format(java.util.Locale.US, "%02d:%02d", mins, secs)
+    }
+}
+
 private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawSeriesLine(
     values: List<Double>,
     stepX: Float,
@@ -541,7 +597,7 @@ fun OrderBookDepthCard(
         Spacer(Modifier.height(8.dp))
         if (depth == null || (depth.bids.isEmpty() && depth.asks.isEmpty())) {
             Text(
-                text = "L2 order book depth is streamed for live Coinbase Crypto pairs; Equities/FX show Top-of-Book Bid/Ask.",
+                text = "L2 order book depth is streamed for live Coinbase pairs (Crypto, PAXG-USD, XAU-USD, EURC-USDC); Futures/Equities show Top-of-Book Bid/Ask.",
                 style = MaterialTheme.typography.bodySmall,
                 color = TerminalColors.TextMuted
             )

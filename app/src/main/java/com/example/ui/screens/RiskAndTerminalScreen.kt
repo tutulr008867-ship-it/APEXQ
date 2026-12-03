@@ -10,7 +10,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -18,11 +17,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
-import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Warning
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -42,10 +38,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
-import com.example.R
 import com.example.data.local.OrderEntity
 import com.example.data.local.RiskConfigEntity
 import com.example.data.local.TradeJournalEntity
@@ -69,16 +63,13 @@ fun RiskAndTerminalScreen(
     coinbaseWsState: WsConnectionState,
     finnhubWsState: WsConnectionState,
     hasFinnhubKey: Boolean,
-    hasAlpacaKeys: Boolean,
     onTerminalSubmit: (String) -> Unit,
     onUpdateRiskConfig: (RiskConfigEntity) -> Unit,
     onUpdateJournalNote: (Long, String) -> Unit,
-    onResetPaperAccount: () -> Unit,
-    onLockSession: () -> Unit
+    onResetPaperAccount: () -> Unit
 ) {
     var subTab by remember { mutableIntStateOf(0) }
     var terminalInput by remember { mutableStateOf("") }
-    var showLiveConfirmDialog by remember { mutableStateOf(false) }
 
     LazyColumn(
         modifier = Modifier
@@ -99,7 +90,7 @@ fun RiskAndTerminalScreen(
                 FilterChip(selected = subTab == 0, onClick = { subTab = 0 }, label = { Text("AI Terminal") })
                 FilterChip(selected = subTab == 1, onClick = { subTab = 1 }, label = { Text("Risk Engine") })
                 FilterChip(selected = subTab == 2, onClick = { subTab = 2 }, label = { Text("Analytics & Journal") })
-                FilterChip(selected = subTab == 3, onClick = { subTab = 3 }, label = { Text("Broker & Config") })
+                FilterChip(selected = subTab == 3, onClick = { subTab = 3 }, label = { Text("Feeds & Config") })
             }
         }
 
@@ -201,7 +192,7 @@ fun RiskAndTerminalScreen(
                                     Icon(Icons.Default.Warning, contentDescription = null, tint = TerminalColors.BearCrimson)
                                     Column {
                                         Text("EMERGENCY TRADING LOCK", style = MaterialTheme.typography.titleSmall, color = TerminalColors.BearCrimson)
-                                        Text("Immediately blocks all Paper & Broker orders", style = MaterialTheme.typography.labelSmall, color = TerminalColors.TextSecondary)
+                                        Text("Immediately blocks all simulated Desk orders", style = MaterialTheme.typography.labelSmall, color = TerminalColors.TextSecondary)
                                     }
                                 }
                                 Switch(
@@ -366,94 +357,32 @@ fun RiskAndTerminalScreen(
             }
 
             3 -> {
-                // Broker Integration, Data Feed Diagnostics & Session Lock
+                // Live Data Feed Diagnostics & Desk Simulator Reset
                 item {
                     TerminalCard(modifier = Modifier.fillMaxWidth()) {
-                        Text("FEED & BROKER CONNECTIVITY", style = MaterialTheme.typography.titleSmall, color = TerminalColors.GoldAccent)
+                        Text("LIVE MARKET FEED CONNECTIVITY", style = MaterialTheme.typography.titleSmall, color = TerminalColors.GoldAccent)
                         Spacer(Modifier.height(8.dp))
-                        Text("• Coinbase Exchange WS (Crypto): ${coinbaseWsState.label}", style = MaterialTheme.typography.bodySmall, color = TerminalColors.BullEmerald)
-                        Text("• Finnhub WS (Equities): ${if (hasFinnhubKey) finnhubWsState.label else "Not configured (Yahoo 15m Delayed active)"}", style = MaterialTheme.typography.bodySmall, color = TerminalColors.TextSecondary)
-                        Text("• Alpaca Broker API: ${if (hasAlpacaKeys) "Keys Detected via BuildConfig" else "Not configured (Paper Desk active)"}", style = MaterialTheme.typography.bodySmall, color = TerminalColors.TextSecondary)
-                        Spacer(Modifier.height(6.dp))
-                        Text("Configure FINNHUB_API_KEY, ALPACA_API_KEY, and ALPACA_SECRET_KEY in the Secrets panel in AI Studio.", style = MaterialTheme.typography.labelSmall, color = TerminalColors.TextMuted)
+                        Text("• Swissquote Interbank Spot BBO (XAU-USD, XAG-USD, FX): ACTIVE (Zero Key)", style = MaterialTheme.typography.bodySmall, color = TerminalColors.BullEmerald)
+                        Text("• Coinbase Exchange WS (Crypto, PAXG-USD, EURC): ${coinbaseWsState.label}", style = MaterialTheme.typography.bodySmall, color = TerminalColors.BullEmerald)
+                        Text("• Finnhub / Yahoo Live WS (Equities, Energy, Futures): ${if (hasFinnhubKey) finnhubWsState.label else "Yahoo Live/Intraday active"}", style = MaterialTheme.typography.bodySmall, color = TerminalColors.TextSecondary)
+                        Text("• Execution Mode: Built-In Risk-Validated Desk Simulator (No external broker required)", style = MaterialTheme.typography.bodySmall, color = TerminalColors.TelemetryCyan)
                     }
                 }
 
                 item {
-                    TerminalCard(modifier = Modifier.fillMaxWidth()) {
-                        Text("LIVE BROKER TRADING AUTHORIZATION", style = MaterialTheme.typography.titleSmall, color = TerminalColors.BearCrimson)
-                        Spacer(Modifier.height(4.dp))
-                        Text(stringResource(R.string.live_trading_locked), style = MaterialTheme.typography.bodySmall, color = TerminalColors.TextSecondary)
-                        Spacer(Modifier.height(8.dp))
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text("Allow Live Alpaca Orders", style = MaterialTheme.typography.labelLarge, color = TerminalColors.TextPrimary)
-                            Switch(
-                                checked = riskConfig.liveTradingAuthorized,
-                                onCheckedChange = { enable ->
-                                    if (enable) showLiveConfirmDialog = true
-                                    else onUpdateRiskConfig(riskConfig.copy(liveTradingAuthorized = false))
-                                }
-                            )
-                        }
-                    }
-                }
-
-                item {
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedButton(
-                            onClick = onResetPaperAccount,
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(48.dp)
-                        ) {
-                            Text("Reset Paper $100k")
-                        }
-                        Button(
-                            onClick = onLockSession,
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(48.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = TerminalColors.CharcoalElevated)
-                        ) {
-                            Icon(Icons.Default.Lock, contentDescription = null)
-                            Spacer(Modifier.width(4.dp))
-                            Text("Lock Terminal")
-                        }
+                    OutlinedButton(
+                        onClick = onResetPaperAccount,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("reset_paper_button")
+                    ) {
+                        Text("Reset Simulated Desk Balance ($100,000.00)")
                     }
                 }
             }
         }
 
         item { Spacer(Modifier.height(16.dp)) }
-    }
-
-    if (showLiveConfirmDialog) {
-        AlertDialog(
-            onDismissRequest = { showLiveConfirmDialog = false },
-            containerColor = TerminalColors.CharcoalSurface,
-            title = { Text("Confirm Live Broker Authorization", color = TerminalColors.BearCrimson) },
-            text = {
-                Text(
-                    "Enabling Live Trading unlocks real capital order routing through Alpaca APIs (requires ALPACA_API_KEY & ALPACA_SECRET_KEY in Secrets). Paper trading remains available anytime.",
-                    color = TerminalColors.TextSecondary
-                )
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        onUpdateRiskConfig(riskConfig.copy(liveTradingAuthorized = true))
-                        showLiveConfirmDialog = false
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = TerminalColors.BearCrimson)
-                ) { Text("Authorize Live") }
-            },
-            dismissButton = {
-                TextButton(onClick = { showLiveConfirmDialog = false }) { Text("Keep Paper Only") }
-            }
-        )
     }
 }

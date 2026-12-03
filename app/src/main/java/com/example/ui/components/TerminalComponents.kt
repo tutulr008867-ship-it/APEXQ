@@ -76,6 +76,7 @@ fun MetricTile(
             style = MaterialTheme.typography.labelSmall,
             color = TerminalColors.TextSecondary,
             maxLines = 1,
+            softWrap = false,
             overflow = TextOverflow.Ellipsis
         )
         Spacer(Modifier.size(4.dp))
@@ -84,6 +85,7 @@ fun MetricTile(
             style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
             color = valueColor,
             maxLines = 1,
+            softWrap = false,
             overflow = TextOverflow.Ellipsis
         )
         if (!subLabel.isNullOrBlank()) {
@@ -93,6 +95,7 @@ fun MetricTile(
                 style = MaterialTheme.typography.labelSmall,
                 color = TerminalColors.TextMuted,
                 maxLines = 1,
+                softWrap = false,
                 overflow = TextOverflow.Ellipsis
             )
         }
@@ -125,7 +128,9 @@ fun FeedStatusBadge(status: FeedStatus, modifier: Modifier = Modifier) {
         Text(
             text = status.label,
             style = MaterialTheme.typography.labelSmall,
-            color = fg
+            color = fg,
+            maxLines = 1,
+            softWrap = false
         )
     }
 }
@@ -147,7 +152,8 @@ fun StatusPill(
             text = text,
             style = MaterialTheme.typography.labelSmall,
             color = color,
-            maxLines = 1
+            maxLines = 1,
+            softWrap = false
         )
     }
 }
@@ -179,11 +185,20 @@ fun AiFirebaseNoticeBanner(modifier: Modifier = Modifier) {
 }
 
 object FormatUtils {
-    fun formatPrice(price: Double): String {
+    fun formatPrice(price: Double, symbol: String? = null): String {
+        if (price == 0.0) return "0.00"
+        val sym = symbol?.uppercase().orEmpty()
         return when {
-            price == 0.0 -> "0.00"
+            sym.endsWith("=X") || sym == "EURC-USDC" || sym == "EURC-USD" -> {
+                if (sym.contains("JPY")) String.format(Locale.US, "%.3f", price)
+                else String.format(Locale.US, "%.5f", price)
+            }
+            sym == "XAU-USD" -> String.format(Locale.US, "%,.3f", price)
+            sym == "XAG-USD" -> String.format(Locale.US, "%.3f", price)
+            sym in setOf("NG=F", "RB=F", "HO=F", "HG=F") -> String.format(Locale.US, "%.4f", price)
             abs(price) >= 1000.0 -> String.format(Locale.US, "%,.2f", price)
-            abs(price) >= 1.0 -> String.format(Locale.US, "%.2f", price)
+            abs(price) >= 20.0 -> String.format(Locale.US, "%.2f", price)
+            abs(price) >= 0.5 -> String.format(Locale.US, "%.4f", price)
             else -> String.format(Locale.US, "%.5f", price)
         }
     }

@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material.icons.Icons
@@ -48,13 +49,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.domain.model.FeedStatus
 import com.example.ui.components.FeedStatusBadge
 import com.example.ui.screens.AgentsScreen
-import com.example.ui.screens.AuthScreen
 import com.example.ui.screens.DeskDashboardScreen
 import com.example.ui.screens.IntelScreen
 import com.example.ui.screens.QuantLabScreen
@@ -105,17 +106,6 @@ fun ApexQuantWorkstationRoot(
     val showRsi by viewModel.showRsi.collectAsStateWithLifecycle()
     val showMacd by viewModel.showMacd.collectAsStateWithLifecycle()
 
-    if (!uiState.isAuthenticated) {
-        Box(modifier = Modifier.windowInsetsPadding(WindowInsets.safeDrawing)) {
-            AuthScreen(
-                hasExistingAccount = uiState.hasExistingAccount,
-                authError = uiState.authError,
-                onAuthenticate = viewModel::authenticate
-            )
-        }
-        return
-    }
-
     // Navigate back to Desk tab when on secondary tabs
     BackHandler(enabled = uiState.activeTab != WorkstationTab.DESK) {
         viewModel.selectTab(WorkstationTab.DESK)
@@ -138,7 +128,12 @@ fun ApexQuantWorkstationRoot(
             containerColor = TerminalColors.ObsidianBg,
             contentWindowInsets = WindowInsets.safeDrawing,
             topBar = {
-                Column(modifier = Modifier.fillMaxWidth()) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(TerminalColors.CharcoalSurface)
+                        .statusBarsPadding()
+                ) {
                     TopWorkstationBar(
                         selectedSymbol = uiState.selectedSymbol,
                         feedStatus = ticks[uiState.selectedSymbol]?.feedStatus ?: uiState.candlesFeedStatus,
@@ -251,6 +246,8 @@ fun ApexQuantWorkstationRoot(
                             onSelectSymbol = viewModel::selectSymbolAndTimeframe,
                             onToggleIndicators = viewModel::toggleIndicators,
                             onScanAllTimeframes = viewModel::scanAllTimeframeSignals,
+                            onSetSignalInterval = viewModel::setSignalRefreshInterval,
+                            onRefreshSignalNow = viewModel::refreshChartSignalNow,
                             onSubmitOrder = viewModel::submitOrder,
                             onClosePosition = viewModel::closePosition,
                             onInspectOpportunity = { snap ->
@@ -308,12 +305,10 @@ fun ApexQuantWorkstationRoot(
                             coinbaseWsState = coinbaseWsState,
                             finnhubWsState = finnhubWsState,
                             hasFinnhubKey = viewModel.hasFinnhubKey,
-                            hasAlpacaKeys = viewModel.hasAlpacaKeys,
                             onTerminalSubmit = viewModel::submitTerminalInput,
                             onUpdateRiskConfig = viewModel::updateRiskConfig,
                             onUpdateJournalNote = viewModel::updateJournalNote,
-                            onResetPaperAccount = viewModel::resetPaperAccount,
-                            onLockSession = viewModel::lockTerminalSession
+                            onResetPaperAccount = viewModel::resetPaperAccount
                         )
                     }
                 }
@@ -337,16 +332,47 @@ private fun TopWorkstationBar(
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("APEXQUANT", style = MaterialTheme.typography.titleMedium, color = TerminalColors.GoldAccent)
-            Text("• $selectedSymbol", style = MaterialTheme.typography.titleSmall, color = TerminalColors.TextPrimary)
+        Row(
+            modifier = Modifier.weight(1f),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Text(
+                text = "APEXQUANT",
+                style = MaterialTheme.typography.titleMedium,
+                color = TerminalColors.GoldAccent,
+                maxLines = 1,
+                softWrap = false
+            )
+            Text(
+                text = "• $selectedSymbol",
+                style = MaterialTheme.typography.titleSmall,
+                color = TerminalColors.TextPrimary,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis
+            )
             FeedStatusBadge(feedStatus)
         }
+        Spacer(Modifier.width(8.dp))
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             if (latencyMicros > 0L) {
-                Text("${latencyMicros}µs", style = MaterialTheme.typography.labelSmall, color = TerminalColors.TelemetryCyan)
+                Text(
+                    text = "${latencyMicros}µs",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = TerminalColors.TelemetryCyan,
+                    maxLines = 1,
+                    softWrap = false
+                )
             }
-            Text(operatorName, style = MaterialTheme.typography.labelSmall, color = TerminalColors.TextSecondary)
+            Text(
+                text = operatorName,
+                style = MaterialTheme.typography.labelSmall,
+                color = TerminalColors.TextSecondary,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis
+            )
         }
     }
 }

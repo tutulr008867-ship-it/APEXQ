@@ -2,7 +2,10 @@ package com.example
 
 import com.example.data.local.PositionEntity
 import com.example.data.local.RiskConfigEntity
+import com.example.data.network.MarketRestDataSource
 import com.example.data.network.MarketUniverseSeed
+import com.example.data.network.WebSocketMarketStreamClient
+import com.example.ui.screens.deskPriorityRank
 import com.example.domain.model.AssetClass
 import com.example.domain.model.BacktestConfig
 import com.example.domain.model.BacktestStrategy
@@ -16,6 +19,7 @@ import com.example.domain.quant.BacktestEngine
 import com.example.domain.quant.MonteCarloEngine
 import com.example.domain.quant.RiskEngine
 import com.example.domain.quant.TechnicalIndicatorEngine
+import com.example.ui.components.FormatUtils
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -180,7 +184,7 @@ class QuantEnginesUnitTest {
         val metals = defaults.filter { it.assetClass == AssetClass.METALS.name }.map { it.symbol }
 
         assertTrue(energy.containsAll(listOf("CL=F", "BZ=F", "NG=F", "RB=F", "HO=F")))
-        assertTrue(metals.containsAll(listOf("GC=F", "SI=F", "HG=F", "PL=F", "PA=F")))
+        assertTrue(metals.containsAll(listOf("XAU-USD", "PAXG-USD", "XAG-USD", "XPT-USD", "XPD-USD", "GC=F", "SI=F", "HG=F", "PL=F", "PA=F")))
     }
 
     @Test
@@ -207,5 +211,44 @@ class QuantEnginesUnitTest {
                 assertTrue(s.takeProfit2 < s.takeProfit1)
             }
         }
+    }
+
+    @Test
+    fun formatPrice_preservesForexEnergyAndCryptoPrecision() {
+        assertEquals("1.08402", FormatUtils.formatPrice(1.08402, "EURUSD=X"))
+        assertEquals("1.08290", FormatUtils.formatPrice(1.0829, "EURC-USDC"))
+        assertEquals("150.125", FormatUtils.formatPrice(150.125, "USDJPY=X"))
+        assertEquals("3,649.802", FormatUtils.formatPrice(3649.802, "XAU-USD"))
+        assertEquals("44.271", FormatUtils.formatPrice(44.271, "XAG-USD"))
+        assertEquals("3.5190", FormatUtils.formatPrice(3.519, "NG=F"))
+        assertEquals("3674.20", FormatUtils.formatPrice(3674.2, "GC=F").replace(",", ""))
+        assertEquals("0.34521", FormatUtils.formatPrice(0.34521, "DOGE-USD"))
+    }
+
+    @Test
+    fun deskPriority_ranksSpotMetalsAndMajorCryptoAheadOfFutures() {
+        assertTrue(deskPriorityRank("XAU-USD") < deskPriorityRank("GC=F"))
+        assertTrue(deskPriorityRank("XAG-USD") < deskPriorityRank("SI=F"))
+        assertTrue(deskPriorityRank("BTC-USD") < deskPriorityRank("GC=F"))
+        assertTrue(deskPriorityRank("EURUSD=X") < deskPriorityRank("GC=F"))
+    }
+
+    @Test
+    fun yahooWsDecoder_parsesRealPricingFrames() {
+        val fxTick = WebSocketMarketStreamClient.decodeYahooPricingPayload(
+            "CghFVVJVU0Q9WBWKq4o/GMDOwZbHaCoDQ0NZMA44AUXVMxe9ZQDA0bnYAQj1AgDA0bn9AtUzF70="
+        )
+        assertNotNull(fxTick)
+        assertEquals("EURUSD=X", fxTick!!.symbol)
+        assertEquals(AssetClass.FOREX, fxTick.assetClass)
+        assertEquals(1.08336, fxTick.price, 0.0001)
+        assertEquals(FeedStatus.LIVE_WS, fxTick.feedStatus)
+
+        val eqTick = WebSocketMarketStreamClient.decodeYahooPricingPayload(
+            "CgROVkRBFWdkFkMYoK/BlsdoKgNOTVMwCDgCRf8KYL9lgPWpv9gBBPUCwOPAwP0CY6F2wA=="
+        )
+        assertNotNull(eqTick)
+        assertEquals("NVDA", eqTick!!.symbol)
+        assertEquals(150.39, eqTick.price, 0.05)
     }
 }
