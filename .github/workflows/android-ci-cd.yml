@@ -22,24 +22,26 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout Repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
-      - name: Set up JDK 17
-        uses: actions/setup-java@v4
+      - name: Set up JDK 21
+        uses: actions/setup-java@v5
         with:
           distribution: 'temurin'
-          java-version: '17'
+          java-version: '21'
           cache: 'gradle'
 
       - name: Configure .env from .env.example
         run: cp -n .env.example .env || true
 
       - name: Run Unit & Robolectric Tests
-        run: gradle :app:testDebugUnitTest --no-daemon --stacktrace
+        run: |
+          chmod +x gradlew
+          ./gradlew :app:testDebugUnitTest --no-daemon --stacktrace
 
       - name: Upload Test Reports
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: test-reports
           path: app/build/reports/tests/testDebugUnitTest/
@@ -49,27 +51,29 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout Repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
-      - name: Set up JDK 17
-        uses: actions/setup-java@v4
+      - name: Set up JDK 21
+        uses: actions/setup-java@v5
         with:
           distribution: 'temurin'
-          java-version: '17'
+          java-version: '21'
           cache: 'gradle'
 
       - name: Configure .env from .env.example
         run: cp -n .env.example .env || true
 
       - name: Compile Debug Kotlin
-        run: gradle :app:compileDebugKotlin --no-daemon
+        run: |
+          chmod +x gradlew
+          ./gradlew :app:compileDebugKotlin --no-daemon
 
       - name: Run Android Lint
-        run: gradle :app:lintDebug --no-daemon
+        run: ./gradlew :app:lintDebug --no-daemon
 
       - name: Upload Lint Report
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: lint-report
           path: app/build/reports/lint-results-debug.html
@@ -80,13 +84,13 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout Repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
-      - name: Set up JDK 17
-        uses: actions/setup-java@v4
+      - name: Set up JDK 21
+        uses: actions/setup-java@v5
         with:
           distribution: 'temurin'
-          java-version: '17'
+          java-version: '21'
           cache: 'gradle'
 
       - name: Inject CI Secrets into .env
@@ -100,28 +104,40 @@ jobs:
           if [ -n "$ALPACA_API_KEY" ]; then sed -i "s|ALPACA_API_KEY=.*|ALPACA_API_KEY=$ALPACA_API_KEY|" .env; fi
           if [ -n "$ALPACA_SECRET_KEY" ]; then sed -i "s|ALPACA_SECRET_KEY=.*|ALPACA_SECRET_KEY=$ALPACA_SECRET_KEY|" .env; fi
 
+      - name: Restore Debug Keystore
+        run: |
+          if [ -f debug.keystore.base64 ]; then
+            base64 -d debug.keystore.base64 > debug.keystore
+          fi
+
       - name: Build Debug APK
-        run: gradle :app:assembleDebug --no-daemon
+        run: |
+          chmod +x gradlew
+          ./gradlew :app:assembleDebug --no-daemon
 
       - name: Upload Debug APK Artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: apexquant-debug-apk
           path: app/build/outputs/apk/debug/*.apk
 
       - name: Decode Release Keystore & Build Signed Release AAB
-        if: github.ref == 'refs/heads/main' && env.KEYSTORE_BASE64 != ''
+        if: github.ref == 'refs/heads/main'
         env:
           KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
           STORE_PASSWORD: ${{ secrets.RELEASE_STORE_PASSWORD }}
           KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
         run: |
-          echo "$KEYSTORE_BASE64" | base64 -d > my-upload-key.jks
-          gradle :app:bundleRelease --no-daemon
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            echo "$KEYSTORE_BASE64" | base64 -d > my-upload-key.jks
+            ./gradlew :app:bundleRelease --no-daemon
+          else
+            echo "RELEASE_KEYSTORE_BASE64 secret not configured; skipping release AAB."
+          fi
 
       - name: Upload Release AAB Artifact
         if: github.ref == 'refs/heads/main' && hashFiles('app/build/outputs/bundle/release/*.aab') != ''
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: apexquant-release-aab
           path: app/build/outputs/bundle/release/*.aab
